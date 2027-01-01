@@ -39,14 +39,14 @@ async function editRecord<T extends RecordWithId>(
   const entry = records.find(r => r.payload.id === id);
   if (!entry) throw new Error("Record not found");
   const next: T = { ...entry.payload, ...patch, id };
-  await convayAuth.registry(key, "update", next, entry.revision);
+  await convayAuth.registry(key, "update", next, entry.revision, entry.tenant_id);
   return next;
 }
 async function removeRecord<T extends RecordWithId>(key: string, id: string): Promise<void> {
   const records = await listRecords<T>(key);
   const entry = records.find(r => r.payload.id === id);
   if (!entry) return;
-  await convayAuth.registry(key, "delete", entry.payload, entry.revision);
+  await convayAuth.registry(key, "delete", entry.payload, entry.revision, entry.tenant_id);
 }
 const uniqueId = () => crypto.randomUUID();
 

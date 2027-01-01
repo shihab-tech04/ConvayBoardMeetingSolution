@@ -3,6 +3,8 @@
  * Uses the project's public publishable key; never stores a service-role key.
  * Auth credentials and password verification are handled by Supabase Auth.
  */
+import { exactRegistryReceipt, isRegistryTenant, registryTenantFilter, RegistryScopeError, verifyRegistryList, type RegistryTenant } from "./registryScope";
+
 export const CONVAY_SUPABASE_URL = "https://cnrueblhgvdonplirlhv.supabase.co";
 export const CONVAY_SUPABASE_PUBLISHABLE_KEY = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_6ojMU_R8I-sLQQFR64RTQw_p8qZasMm";
 
@@ -841,9 +843,17 @@ export const convayAuth = {
     action: "list" | "create" | "update" | "delete",
     record?: T,
     version?: number,
-  ): Promise<{ records: Array<{ record_id?: string; payload: T; revision: number; updated_at?: string; tenant_id?: string | null }>; revision?: number }> {
+    expectedTenant?: RegistryTenant,
+  ): Promise<{ records: Array<{ record_id?: string; payload: T; revision: number; updated_at?: string; tenant_id?: string | null }>; revision?: number; tenantId?: RegistryTenant }> {
     const session = await validSession();
     if (!session) throw new Error("Your session has expired. Sign in again.");
+    const epoch = sessionEpoch;
+    const assertCurrent = () => {
+      const current = readSession();
+      if (sessionEpoch !== epoch || current?.userId !== session.userId || current.accessToken !== session.accessToken) {
+        throw new RegistryScopeError("Your session changed. Refresh and try again.");
+      }
+    };
     const endpoint = new URL(resolveConvaySupabaseUrl() + "/rest/v1/convay_entity_records");
     const headers: Record<string, string> = {
       apikey: resolveConvayApiKey(),
@@ -852,48 +862,72 @@ export const convayAuth = {
       Accept: "application/json",
     };
     endpoint.searchParams.set("entity_key", "eq." + entity);
+    if (expectedTenant !== undefined) endpoint.searchParams.set("tenant_id", registryTenantFilter(expectedTenant));
     if (action === "list") {
       const rows: Array<{ record_id?: string; payload: T; revision: number; updated_at?: string; tenant_id?: string | null }> = [];
       // Use explicit pages rather than silently dropping records at the PostgREST max_rows limit.
       let page = 0;
       while (page < 100) {
+        assertCurrent();
         const url = new URL(endpoint);
         const selectCols = entity === "bms.agenda" ? "payload,revision,updated_at" : "payload,revision";
         url.searchParams.set("select", `record_id,tenant_id,${selectCols}`);
-        url.searchParams.set("order", "updated_at.desc");
+        url.searchParams.set("order", "updated_at.desc,record_id.asc,tenant_id.asc.nullsfirst");
         url.searchParams.set("limit", "1000");
         url.searchParams.set("offset", String(page * 1000));
         const res = await fetch(url.toString(), { headers, cache: "no-store" });
         if (!res.ok) throw new Error(errorMessage(await responseBody(res), "Unable to load " + entity));
-        const batch = await res.json() as Array<{ record_id?: string; payload: T; revision: number; updated_at?: string; tenant_id?: string | null }>;
+        const batch = await res.json() as typeof rows;
+        assertCurrent();
         if (!Array.isArray(batch)) throw new Error("Invalid record response");
         rows.push(...batch);
         if (batch.length < 1000) break;
         page += 1;
       }
+      if (page === 100) throw new RegistryScopeError("Registry page limit reached. Records could not be verified.");
+      verifyRegistryList(rows, expectedTenant);
       return { records: rows };
     }
     if (!record?.id) throw new Error("A record ID is required");
     const mutatingUrl = new URL(endpoint);
     mutatingUrl.searchParams.set("record_id", "eq." + record.id);
-    mutatingUrl.searchParams.set("select", "record_id,revision");
-    if (action !== "create" && typeof version !== "number") {
-      throw new Error("Record revision is missing. Reload before editing.");
+    mutatingUrl.searchParams.set("select", "record_id,tenant_id,revision");
+    if (action !== "create") {
+      if (!Number.isSafeInteger(version) || Number(version) < 1) {
+        throw new Error("Record revision is missing. Reload before editing.");
+      }
+      // The earlier SQL read, not a mutable payload or an unscoped lookup,
+      // must supply the intended workspace. Null is an explicit legacy scope.
+      if (!isRegistryTenant(expectedTenant)) throw new RegistryScopeError();
+      const target = new URL(mutatingUrl);
+      target.searchParams.set("limit", "2");
+      assertCurrent();
+      const checked = await fetch(target.toString(), { headers, cache: "no-store" });
+      if (!checked.ok) throw new Error(errorMessage(await responseBody(checked), "Unable to verify record workspace"));
+      const identity = exactRegistryReceipt(await checked.json(), record.id, expectedTenant);
+      assertCurrent();
+      if (identity.revision !== version) throw new RegistryScopeError("The record changed. Reload before editing.");
+      mutatingUrl.searchParams.set("revision", "eq." + version);
+    } else if (expectedTenant !== undefined) {
+      // Assigning a workspace to a new record is an existing SQL/RPC responsibility.
+      // Do not let a caller mistake a requested workspace for an authorized creation.
+      throw new RegistryScopeError("Use the authorized company creation workflow.");
     }
-    if (action !== "create") mutatingUrl.searchParams.set("revision", "eq." + version);
     const method = action === "create" ? "POST" : action === "update" ? "PATCH" : "DELETE";
     headers.Prefer = "return=representation";
     const body = action === "create"
       ? JSON.stringify({ entity_key: entity, record_id: record.id, payload: record })
       : action === "update" ? JSON.stringify({ payload: record }) : undefined;
-    const url = action === "create" ? new URL(resolveConvaySupabaseUrl() + "/rest/v1/convay_entity_records?select=record_id,revision") : mutatingUrl;
+    const url = action === "create" ? new URL(resolveConvaySupabaseUrl() + "/rest/v1/convay_entity_records?select=record_id,tenant_id,revision") : mutatingUrl;
+    assertCurrent();
     const res = await fetch(url.toString(), { method, headers, body });
     if (!res.ok) throw new Error(errorMessage(await responseBody(res), "Unable to save " + entity));
-    const result = await res.json() as Array<{ record_id: string; revision: number }>;
-    if (!Array.isArray(result) || result.length !== 1 || result[0].record_id !== record.id) {
-      throw new Error("The record changed or is inaccessible. Reload and try again.");
+    const result = exactRegistryReceipt(await res.json(), record.id, expectedTenant);
+    assertCurrent();
+    if ((action === "update" && result.revision <= version!) || (action === "delete" && result.revision !== version)) {
+      throw new RegistryScopeError("The record revision could not be verified. Refresh before retrying.");
     }
-    return { records: [], revision: result[0].revision };
+    return { records: [], revision: result.revision, tenantId: result.tenant_id };
   },
 
 

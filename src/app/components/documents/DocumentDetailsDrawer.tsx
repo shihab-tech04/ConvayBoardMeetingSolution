@@ -1426,7 +1426,7 @@ function BoardPacksTab({ doc, can }: { doc: BoardDocument; can: (id: string) => 
         revision = matches[0].revision;
         intended = {...matches[0].payload, ...(action === "remove" ? {link_status:"removed" as const} : {linked_version_id:pin!.version_id})};
         assertCurrent();
-        try { await convayAuth.registry<BoardPackDocumentLink>("bms.doc.pack_links", "update", intended, revision); } catch (error) { writeError = error; }
+        try { await convayAuth.registry<BoardPackDocumentLink>("bms.doc.pack_links", "update", intended, revision, matches[0].tenant_id); } catch (error) { writeError = error; }
       }
       assertCurrent();
       const saved = await convayAuth.registry<BoardPackDocumentLink>("bms.doc.pack_links", "list"); assertCurrent();
