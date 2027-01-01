@@ -2,6 +2,10 @@
 \ir fixture.sql
 \ir ../../migrations/20261124041253_convay_tenant_registry_storage_boundary.sql
 \ir ../../migrations/20261124052133_convay_tenant_legacy_visibility_boundary.sql
+\ir dependencies_baseline.sql
 \ir before.sql
+\ir dependencies_before.sql
 \ir ../../migrations/20270101021943_convay_tenant_legacy_revocation_boundary.sql
+\ir ../../migrations/20270101023046_convay_tenant_legacy_guard_dependents.sql
 \ir after.sql
+\ir dependencies_after.sql

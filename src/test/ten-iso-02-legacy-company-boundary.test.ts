@@ -69,3 +69,22 @@ describe("TEN-03 / TEN-08 current revocation-safe legacy boundary", () => {
     expect(fix).not.toMatch(/(create|drop|alter)\s+policy|(?:update|delete from|insert into)\s+public\.convay_entity_records/i);
   });
 });
+
+describe("TEN-03 / TEN-08 / QM-01 dependent legacy scope", () => {
+  const fix = readFileSync(
+    "supabase/migrations/20270101023046_convay_tenant_legacy_guard_dependents.sql",
+    "utf8",
+  );
+  it("covers privileged legacy meeting mutation and refuses legacy roster/notification fallback", () => {
+    expect(fix).toContain("CASE WHEN OLD.tenant_id IS NULL THEN convay_private.legacy_unscoped_authorized()");
+    expect(fix).toContain("FOR EACH ROW WHEN (OLD.entity_key='bms.meetings')");
+    expect(fix).toContain("WHERE m.user_id=p_user");
+    expect(fix).toContain("SELECT 1 FROM convay_private.tenant_memberships m WHERE m.user_id=u");
+  });
+  it("retains service-only Quick host scope but does not treat a previously enrolled host as legacy", () => {
+    expect(fix).toContain("if v_count=0 then");
+    expect(fix).toContain("if exists (select 1 from convay_private.tenant_memberships m where m.user_id=p_owner_id)");
+    expect(fix).toContain("REVOKE ALL ON FUNCTION public.convay_quick_host_scope(uuid) FROM public,anon,authenticated");
+    expect(fix).toContain("GRANT EXECUTE ON FUNCTION public.convay_quick_host_scope(uuid) TO service_role");
+  });
+});
