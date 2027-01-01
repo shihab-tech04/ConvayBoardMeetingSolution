@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { confirmedLocalScreenShare } from "./regularMeetingScreenShareState";
 import { focusedLiveKitIdentity } from "./liveMeetingLayout";
+import { verifyLiveScopeReceipt } from "./savedMeetingScope";
 
 type Sdk = { Room: new (options: Record<string, unknown>) => any; RoomEvent: Record<string, string> };
 declare global { interface Window { LivekitClient?: Sdk } }
@@ -23,6 +24,8 @@ function getSdk(): Promise<Sdk> {
 
 interface Props {
   meetingId: string;
+  expectedTenantId?: string | null;
+  expectedSessionId?: string;
   micOn: boolean;
   camOn: boolean;
   sharing: boolean;
@@ -44,10 +47,10 @@ interface Props {
   layout?: "speaker" | "gallery";
 }
 
-function savedMeetingAdmission(meetingId: string) {
+function savedMeetingAdmission(meetingId: string, expectedTenantId?: string | null, expectedSessionId?: string) {
   return convayAuth.authenticatedRequest("/functions/v1/convay-livekit", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ meetingId }),
+    body: JSON.stringify({ meetingId, ...(expectedTenantId !== undefined ? { expectedTenantId } : {}), ...(expectedSessionId ? { expectedSessionId } : {}) }),
   });
 }
 
@@ -123,6 +126,7 @@ function RemoteAudioTracks({ member, refresh }: { member: any; refresh: number }
 export function LiveMeetingMedia({
   meetingId, micOn, camOn, sharing, onMicChange, onCamChange, onSharingChange,
   onPresence, confirmPresence, requestAdmission, onParticipants, initialMicDeviceId, initialCameraDeviceId, layout = "gallery", translate = identityText,
+  expectedTenantId, expectedSessionId,
 }: Props) {
   const [room, setRoom] = useState<any | null>(null);
   const [status, setStatus] = useState("Connecting");
@@ -154,6 +158,7 @@ export function LiveMeetingMedia({
     // Keep the departure callback bound to this room even if navigation changes props.
     const presenceForRoom = callbacks.current.onPresence;
     const confirmForRoom = callbacks.current.confirmPresence;
+    const admissionForRoom = callbacks.current.requestAdmission;
     const depart = () => {
       if (!mediaConnected) return;
       mediaConnected = false;
@@ -256,7 +261,7 @@ export function LiveMeetingMedia({
       try {
         const sdk = await getSdk();
         if (ended) return;
-        const admission = await (callbacks.current.requestAdmission ?? savedMeetingAdmission)(meetingId);
+        const admission = await (admissionForRoom ? admissionForRoom(meetingId) : savedMeetingAdmission(meetingId, expectedTenantId, expectedSessionId));
         let responseStatus = 200;
         let responseOk = true;
         let access: {
@@ -271,6 +276,7 @@ export function LiveMeetingMedia({
         } else {
           access = admission;
         }
+        if (ended || terminal) return;
         if (!responseOk || access.error) {
           const serverError = typeof access.error === "string" ? access.error.trim() : "";
           const statusMessage: Record<number, string> = {
@@ -282,6 +288,7 @@ export function LiveMeetingMedia({
           };
           throw new Error(serverError || statusMessage[responseStatus] || "Unable to connect to the online meeting.");
         }
+        if (!admissionForRoom) verifyLiveScopeReceipt(access, expectedTenantId, expectedSessionId);
         if (typeof access.serverUrl !== "string" || !access.serverUrl
           || typeof access.participantToken !== "string" || !access.participantToken) {
           throw new Error("Online meeting access could not be confirmed.");
@@ -385,7 +392,7 @@ export function LiveMeetingMedia({
       connected = false;
       void disconnect();
     };
-  }, [meetingId, attempt]);
+  }, [meetingId, expectedTenantId, expectedSessionId, attempt]);
 
   useEffect(() => {
     if (!room) return;

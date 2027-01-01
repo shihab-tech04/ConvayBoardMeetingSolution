@@ -47,9 +47,9 @@ async function entityRows<T>(entity: string, meetingId: string, meeting: SqlEnti
   return await authorizedFetch<SqlEntity<T>[]>(
     "/rest/v1/convay_entity_records?" + params.toString(), jwt);
 }
-async function savedMeeting(meetingId: string, jwt: string): Promise<SavedMeetingRow | null> {
+async function savedMeeting(meetingId: string, jwt: string, expectedTenantId?: unknown): Promise<SavedMeetingRow | null> {
   const lookup = async (id: string) => uniqueSavedMeeting(await authorizedFetch<SavedMeetingRow[]>(
-    "/rest/v1/convay_entity_records?" + meetingLookupParams(id).toString(), jwt), id);
+    "/rest/v1/convay_entity_records?" + meetingLookupParams(id, expectedTenantId).toString(), jwt), id, expectedTenantId);
   const row = await lookup(meetingId);
   if (!row) return null;
   const canonical = row.payload.meeting_id ?? row.payload.id!;
@@ -141,7 +141,7 @@ Deno.serve(async req => {
     if (!access.is_super_admin && !permissions.includes("mtg_view")) {
       return reply(req, 403, { error: "You cannot view this meeting." });
     }
-    const meetingRow = await savedMeeting(meetingId, jwt);
+    const meetingRow = await savedMeeting(meetingId, jwt, expectedTenantId);
     if (!meetingRow) return reply(req, 404, { error: "Saved meeting unavailable." });
     const meeting = meetingRow.payload;
     const canonicalMeetingId = meeting.meeting_id ?? meeting.id ?? meetingId;

@@ -67,6 +67,8 @@ import { createTemporaryAgendaAtomic, isAssignedTemporaryAgendaLeader } from "./
 import { reloadAccessSnapshot, useAccessSnapshot } from "../../services/supabase/convayAccess";
 import { buildMeetingStartBatch } from "../../utils/meetingStartCommand";
 import { LiveMeetingMedia } from "./LiveMeetingMedia";
+import { entityWorkspace } from "../../hooks/entityRecordScope";
+import { uniqueLiveWorkspaceMeeting, liveWorkspaceRows, liveWorkspaceSessionKey } from "./savedMeetingScope";
 import { MeetingDockButton as DockButton } from "./MeetingDockButton";
 import { OnlinePresenceTransition } from "./onlinePresenceTransition";
 import {
@@ -180,23 +182,22 @@ interface LiveSession {
   agendaRecusals: Record<string, string[]>;
 }
 
-function loadSession(meetingId: string | undefined): LiveSession {
+function loadSession(cacheKey: string): LiveSession {
   const empty: LiveSession = {
     ctrlStatus: "not-started", elapsed: 0, activeIdx: 0,
     agendaStatuses: {}, notes: {}, motions: [],
     attendance: {}, activeVote: null, timeline: {},
     agendaRecusals: {},
   };
-  if (!meetingId) return empty;
   try {
-    const raw = localStorage.getItem(`bms.live.${meetingId}`);
+    const raw = localStorage.getItem(cacheKey);
     if (!raw) return empty;
     return { ...empty, ...JSON.parse(raw) };
   } catch { return empty; }
 }
 
-function saveSession(meetingId: string, session: LiveSession) {
-  try { localStorage.setItem(`bms.live.${meetingId}`, JSON.stringify(session)); } catch { /* quota */ }
+function saveSession(cacheKey: string, session: LiveSession) {
+  try { localStorage.setItem(cacheKey, JSON.stringify(session)); } catch { /* quota */ }
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -445,31 +446,55 @@ interface LiveMeetingWorkspaceProps {
   openedFrom?: string;
 }
 
-export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFrom: _openedFrom }: LiveMeetingWorkspaceProps) {
+/** Mount the existing panel only for a single authoritative SQL workspace.
+ * A tenant or actor change retires the whole prior panel and media state. */
+export function LiveMeetingWorkspace(props: LiveMeetingWorkspaceProps) {
+  const { items: meetings, refresh: refreshMeetings, loading, error } = useMeetingRegistry();
+  const actor = useCurrentUser();
+  const meeting = uniqueLiveWorkspaceMeeting(meetings, props.meetingId);
+  const meetingWorkspace = entityWorkspace(meeting);
+  const cacheKey = liveWorkspaceSessionKey(meetingWorkspace, actor.id, props.meetingId);
+  if (!meeting || !cacheKey) {
+    return <div role="status" style={{ minHeight: "100dvh", background: "#0f172a", display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: "1rem", color: "#f1f5f9", padding: "1.5rem" }}>
+      <AlertCircle size={40} style={{ color: "#f59e0b" }} />
+      <p style={{ textAlign: "center" }}>{loading ? "Loading meeting…" : error ? "Meeting records could not be loaded. Refresh and try again." : "Meeting workspace is unavailable or ambiguous. Refresh and try again."}</p>
+      <div style={{ display: "flex", gap: "0.5rem" }}>
+        <button type="button" onClick={props.onClose} className="clw-btn clw-btn--secondary clw-btn--md"><ArrowLeft size={14} /> Back</button>
+        <PrimaryButton onClick={() => { void refreshMeetings?.().catch(() => undefined); }}>Refresh</PrimaryButton>
+      </div>
+    </div>;
+  }
+  return <LiveMeetingWorkspaceInstance key={cacheKey} {...props} meeting={meeting} cacheKey={cacheKey} refreshMeetings={refreshMeetings} />;
+}
+
+function LiveMeetingWorkspaceInstance({ meetingId, entryAction, onClose, openedFrom: _openedFrom, meeting, cacheKey, refreshMeetings }: LiveMeetingWorkspaceProps & {
+  meeting: ReturnType<typeof useMeetingRegistry>["items"][number];
+  cacheKey: string;
+  refreshMeetings: ReturnType<typeof useMeetingRegistry>["refresh"];
+}) {
 
   // ── Registries ────────────────────────────────────────────────────────────
-  const { items: meetings, refresh: refreshMeetings } = useMeetingRegistry();
-  const { items: decisionItems,    add: addDecision }                    = useDecisionRegistry();
-  const { items: actionItems,      add: addAction }                      = useActionItemRegistry();
-  const { items: motionItems, add: addMotionRec, refresh: refreshMotionRecords } = useMotionRegistry();
+  const { items: unscopedDecisionItems,    add: addDecision }                    = useDecisionRegistry();
+  const { items: unscopedActionItems,      add: addAction }                      = useActionItemRegistry();
+  const { items: unscopedMotionItems, add: addMotionRec, refresh: refreshMotionRecords } = useMotionRegistry();
   const {                          add: addMinutes }                      = useMinutesRegistry();
-  const { items: resolutionItems,  add: addResolution }                  = useResolutionRegistry();
-  const { items: voteItems, refresh: refreshVoteRecords } = useVoteRegistry();
-  const { items: allParticipants }                                       = useParticipantRegistry();
+  const { items: unscopedResolutionItems,  add: addResolution }                  = useResolutionRegistry();
+  const { items: unscopedVoteItems, refresh: refreshVoteRecords } = useVoteRegistry();
+  const { items: unscopedParticipants }                                       = useParticipantRegistry();
   const { items: allAgendaItems, refresh: refreshAgendaItems }           = useAgendaRegistry();
-  const { items: meetingAgendaLinks }                                    = useMeetingAgendaLinkRegistry();
+  const { items: unscopedMeetingAgendaLinks }                                    = useMeetingAgendaLinkRegistry();
   const { items: agendaDocLinks }                                        = useAgendaDocumentLinkRegistry();
   const { items: allDocuments }                                          = useDocumentRegistry();
   const { items: allDocVersions }                                        = useDocumentVersionRegistry();
   const { items: docCommentThreads, add: addDocThread, update: updateDocThread } = useDocumentCommentRegistry();
-  const { items: interactionItems, add: addInteraction, refresh: refreshInteractions } = useMeetingInteractionRegistry();
-  const { items: liveSessions, refresh: refreshLiveSessions } = useLiveMeetingSessionRegistry();
-  const { items: attendanceItems, add: addAttendanceRec, update: updateAttendanceRec, refresh: refreshAttendanceRec } = useAttendanceRegistry();
+  const { items: unscopedInteractionItems, add: addInteraction, refresh: refreshInteractions } = useMeetingInteractionRegistry();
+  const { items: unscopedLiveSessions, refresh: refreshLiveSessions } = useLiveMeetingSessionRegistry();
+  const { items: unscopedAttendanceItems, add: addAttendanceRec, update: updateAttendanceRec, refresh: refreshAttendanceRec } = useAttendanceRegistry();
   const { add: addQuorumEvent, refresh: refreshQuorumEvents }              = useQuorumEventRegistry();
   const { items: govBodies }                                             = useGovernanceRegistry();
   const { items: partGroups }                                            = useParticipantGroupRegistry();
   const { items: quorumRules }                                           = useQuorumRuleRegistry();
-  const { items: allParticipantLinks }                                   = useMeetingParticipantLinkRegistry();
+  const { items: unscopedParticipantLinks }                                   = useMeetingParticipantLinkRegistry();
   const { items: bmsUsers }                                              = useBmsUserRegistry();
   const currentUser                                                      = useCurrentUser();
   const access = useAccessSnapshot();
@@ -479,8 +504,18 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
   // Deduplicate provider callbacks per authenticated meeting workspace.
   // Server-backed attendance/quorum authority remains a separate integration gate.
-  const onlinePresence = useMemo(() => new OnlinePresenceTransition(), [meetingId, currentUser.id]);
-  const meeting = meetings.find(m => m.meeting_id === meetingId);
+  const meetingWorkspace = entityWorkspace(meeting);
+  const liveSessions = useMemo(() => liveWorkspaceRows(unscopedLiveSessions, meetingWorkspace), [unscopedLiveSessions, meetingWorkspace]);
+  const allParticipantLinks = useMemo(() => liveWorkspaceRows(unscopedParticipantLinks, meetingWorkspace), [unscopedParticipantLinks, meetingWorkspace]);
+  const allParticipants = useMemo(() => liveWorkspaceRows(unscopedParticipants, meetingWorkspace), [unscopedParticipants, meetingWorkspace]);
+  const attendanceItems = useMemo(() => liveWorkspaceRows(unscopedAttendanceItems, meetingWorkspace), [unscopedAttendanceItems, meetingWorkspace]);
+  const decisionItems = useMemo(() => liveWorkspaceRows(unscopedDecisionItems, meetingWorkspace), [unscopedDecisionItems, meetingWorkspace]);
+  const actionItems = useMemo(() => liveWorkspaceRows(unscopedActionItems, meetingWorkspace), [unscopedActionItems, meetingWorkspace]);
+  const motionItems = useMemo(() => liveWorkspaceRows(unscopedMotionItems, meetingWorkspace), [unscopedMotionItems, meetingWorkspace]);
+  const resolutionItems = useMemo(() => liveWorkspaceRows(unscopedResolutionItems, meetingWorkspace), [unscopedResolutionItems, meetingWorkspace]);
+  const voteItems = useMemo(() => liveWorkspaceRows(unscopedVoteItems, meetingWorkspace), [unscopedVoteItems, meetingWorkspace]);
+  const interactionItems = useMemo(() => liveWorkspaceRows(unscopedInteractionItems, meetingWorkspace), [unscopedInteractionItems, meetingWorkspace]);
+  const meetingAgendaLinks = useMemo(() => liveWorkspaceRows(unscopedMeetingAgendaLinks, meetingWorkspace), [unscopedMeetingAgendaLinks, meetingWorkspace]);
   const isOnlineMeeting = LIVE_MEETINGS_RELEASED && (meeting?.mode === "Virtual" || meeting?.mode === "Hybrid");
   // Never request a live-attendance readback until SQL confirms an active room.
   // The attendance gateway correctly rejects meetings that have not started.
@@ -534,10 +569,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     return []; // no canonical data — empty state shown in UI
   }, [allParticipantLinks, allParticipants, bmsUsers, currentUser, meetingId]);
 
-  const activeTenantId =
-    ((meeting as { tenant_id?: string | null } | undefined)?.tenant_id ??
-      (currentUser as { tenant_id?: string | null }).tenant_id ??
-      null) || null;
+  const activeTenantId = meetingWorkspace ?? null;
   const liveAgendaProjection = useMemo(
     () =>
       projectLiveMeetingAgendasAndDocs({
@@ -639,7 +671,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   // membership, attendance and recusal checks still apply.
 
   // ── Load persisted session ─────────────────────────────────────────────────
-  const initSession = loadSession(meetingId);
+  const initSession = loadSession(cacheKey);
   const [ctrlStatus,     setCtrlStatusRaw]    = useState<MeetingCtrlStatus>(initSession.ctrlStatus);
   const [elapsed,        setElapsed]          = useState(initSession.elapsed);
   const [activeIdx,      setActiveIdx]        = useState(initSession.activeIdx);
@@ -662,6 +694,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     ? liveSessions.find(session => session.meeting_id === meetingId
       && ["active", "paused"].includes(session.session_status))?.id ?? ""
     : "";
+  const onlinePresence = useMemo(() => new OnlinePresenceTransition(), [meetingId, meetingWorkspace, onlineSessionId, currentUser.id]);
   // Reuse an epoch only while the same authenticated actor, room, roster and
   // effective access remain current. Returning to a previous room creates a
   // NEW epoch; an old async result cannot become current again.
@@ -671,10 +704,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const canReadOnlineAttendance = access.loaded && !access.error && hasGrant("mtg_view")
     && (canEditAttendance || hasGrant("mtg_join"));
   const attendanceGate = useMemo(() => isOnlineMeeting && canReadOnlineAttendance
-    && onlineSessionId && onlineAttendanceTarget && currentUser.id && meetingId
+    && meetingWorkspace !== undefined && onlineSessionId && onlineAttendanceTarget && currentUser.id && meetingId
     ? new ScopedAttendanceReadbackGate(meetingId, onlineSessionId, currentUser.id) : null,
     [isOnlineMeeting, canReadOnlineAttendance, onlineSessionId, onlineAttendanceTarget,
-      currentUser.id, meetingId, onlineRosterKey, attendanceAccessKey]);
+      currentUser.id, meetingId, meetingWorkspace, onlineRosterKey, attendanceAccessKey]);
   const activeAttendanceGate = useRef(attendanceGate);
   activeAttendanceGate.current = attendanceGate;
   useEffect(() => {
@@ -736,7 +769,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       if (document.visibilityState === "hidden" || activeAttendanceGate.current !== gate) return;
       const ticket = gate.begin();
       try {
-        const saved = await readLiveAttendance(meetingId, target, gate.sessionId);
+        const saved = await readLiveAttendance(meetingId, target, gate.sessionId, meetingWorkspace);
         if (!cancelled) applyVerifiedAttendance(saved, ticket);
       } catch (error) {
         if (!cancelled && invalidateVerifiedAttendance(ticket)) {
@@ -754,7 +787,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [isOnlineMeeting, access.loaded, meetingId, attendanceGate, onlineAttendanceTarget,
-    applyVerifiedAttendance, invalidateVerifiedAttendance, hasCanonicalOnlineSession]);
+    applyVerifiedAttendance, invalidateVerifiedAttendance, hasCanonicalOnlineSession, meetingWorkspace]);
 
   const isVotingEligible = useCallback((participantId: string) => {
     if (!participantId || !meetingLinks.some(link => link.user_id === participantId && link.voting_eligible)) return false;
@@ -846,8 +879,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   useEffect(() => {
     if (!meetingId) return;
     // Preserve legacy session data while scoped ballots remain server-only.
-    saveSession(meetingId, { ctrlStatus, elapsed, activeIdx, agendaStatuses, notes, motions: legacyMotions, attendance: isOnlineMeeting ? EMPTY_ATTENDANCE : attendanceMap, activeVote: legacyActiveVote, timeline, agendaRecusals });
-  }, [meetingId, ctrlStatus, elapsed, activeIdx, agendaStatuses, notes, legacyMotions, attendanceMap, legacyActiveVote, timeline, agendaRecusals, isOnlineMeeting]);
+    saveSession(cacheKey, { ctrlStatus, elapsed, activeIdx, agendaStatuses, notes, motions: legacyMotions, attendance: isOnlineMeeting ? EMPTY_ATTENDANCE : attendanceMap, activeVote: legacyActiveVote, timeline, agendaRecusals });
+  }, [meetingId, cacheKey, ctrlStatus, elapsed, activeIdx, agendaStatuses, notes, legacyMotions, attendanceMap, legacyActiveVote, timeline, agendaRecusals, isOnlineMeeting]);
 
   // ── UI state (not persisted — transient display only) ─────────────────────
   // "readiness" → only for start_meeting with not-started status
@@ -1441,6 +1474,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
   // ── Attendance (uses canonical participant links) ──────────────────────────
   const setAttendance = useCallback((id: string, status: AttendanceStatus) => {
+    if (meetingWorkspace === undefined || !meeting) return;
     if (isOnlineMeeting) {
       // The online path must never optimistically change quorum or attendee
       // state; it uses the verified Edge + SQL + durable readback contract.
@@ -1454,7 +1488,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           const mode = id === currentUser.id ? "Online"
             : meeting?.mode === "Hybrid" ? "In-Person" : "Online";
           if (status === "Not Joined") {
-            const saved = await readLiveAttendance(meetingId, id, gate.sessionId);
+            const saved = await readLiveAttendance(meetingId, id, gate.sessionId, meetingWorkspace);
             if (activeAttendanceGate.current !== gate) return;
             if (saved.attendanceRevision === 0) {
               applyVerifiedAttendance(saved, ticket);
@@ -1462,7 +1496,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
             }
           }
           const saved = await commitLiveAttendance(meetingId, id, status, mode,
-            () => activeAttendanceGate.current === gate, gate.sessionId);
+            () => activeAttendanceGate.current === gate, gate.sessionId, meetingWorkspace);
           if (activeAttendanceGate.current !== gate) return;
           applyVerifiedAttendance(saved, ticket);
           void refreshAttendanceRec?.().catch(() => undefined);
@@ -1474,7 +1508,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           // On failure reconcile from SQL using a NEW request ticket.
           const recovery = gate.begin();
           try {
-            const saved = await readLiveAttendance(meetingId, id, gate.sessionId);
+            const saved = await readLiveAttendance(meetingId, id, gate.sessionId, meetingWorkspace);
             applyVerifiedAttendance(saved, recovery);
           } catch {
             invalidateVerifiedAttendance(recovery);
@@ -1538,7 +1572,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [participants, meetingLinks, meetingId, attendanceMap, attendanceItems, meeting, quorumMet, govBodies, quorumRules, bmsUsers, isOnlineMeeting, updateAttendanceRec, addAttendanceRec, addQuorumEvent, currentUser.id, attendanceQueue, attendanceGate, applyVerifiedAttendance, invalidateVerifiedAttendance, refreshAttendanceRec, refreshQuorumEvents]);
+  }, [participants, meetingLinks, meetingId, attendanceMap, attendanceItems, meeting, quorumMet, govBodies, quorumRules, bmsUsers, isOnlineMeeting, updateAttendanceRec, addAttendanceRec, addQuorumEvent, currentUser.id, attendanceQueue, attendanceGate, meetingWorkspace, applyVerifiedAttendance, invalidateVerifiedAttendance, refreshAttendanceRec, refreshQuorumEvents]);
 
   // ── Vote lifecycle ─────────────────────────────────────────────────────────
 
@@ -2038,19 +2072,6 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       };
     });
   }, [scopedVoting.workspace]);
-
-  // ── Not found ──────────────────────────────────────────────────────────────
-  if (!meeting && meetings.length > 0) {
-    return (
-      <div style={{ minHeight: "100dvh", background: "#0f172a", display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: "1rem", color: "#f1f5f9", padding: "1.5rem" }}>
-        <AlertCircle size={40} style={{ color: "#f59e0b" }} />
-        <p style={{ textAlign: "center" }}>Meeting <strong>{meetingId}</strong> not found.</p>
-        <button type="button" onClick={() => onClose()} className="clw-btn clw-btn--secondary clw-btn--md">
-          <ArrowLeft size={14} /> Back
-        </button>
-      </div>
-    );
-  }
 
   // ── Pre-Meeting Readiness (Section 5) ─────────────────────────────────────
   if (phase === "readiness") {
@@ -2573,7 +2594,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
         <>
             {isOnlineMeeting && canonicalRoomEntry.canJoin && (
               <div style={{ display: viewMode === "document" ? "none" : "flex", flex: 1, minHeight: 0 }}>
-                <LiveMeetingMedia meetingId={meetingId} layout={viewMode === "grid" ? "gallery" : "speaker"}
+                <LiveMeetingMedia meetingId={meetingId} expectedTenantId={meetingWorkspace} expectedSessionId={onlineSessionId} layout={viewMode === "grid" ? "gallery" : "speaker"}
                   micOn={canPublishMedia && myMicOn} camOn={canPublishMedia && myCamOn}
                   sharing={canPublishMedia && shareRequested}
                   onMicChange={setMyMicOn} onCamChange={setMyCamOn} onSharingChange={confirmed => {

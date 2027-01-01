@@ -104,7 +104,7 @@ describe("LM-07/09/10 authoritative online attendance gate", () => {
       calls.push(request);
       if (request.action === "commit") {
         writes++;
-        return reply({ ...receipt, requestId: request.requestId, attendanceMap: undefined });
+        return reply({ ...receipt, requestId: request.requestId, attendanceMap: undefined, tenantId, sessionId: "session-1" });
       }
       return reply(writes === 0
         ? { ...initial, tenantId, sessionId: "session-1" }
@@ -113,13 +113,13 @@ describe("LM-07/09/10 authoritative online attendance gate", () => {
     });
 
     const result = await commitLiveAttendance(
-      "MTG-1", "actor-1", "Present", "Online", () => true, "session-1",
+      "MTG-1", "actor-1", "Present", "Online", () => true, "session-1", tenantId,
     );
 
     expect(result).toMatchObject({ status: "Present", attendanceRevision: 1 });
     expect(calls.map(call => call.action)).toEqual(["readback", "commit", "readback"]);
     expect(calls.every(call => call.expectedSessionId === "session-1")).toBe(true);
-    expect(calls[1]?.expectedTenantId).toBe(tenantId);
+    expect(calls.every(call => call.expectedTenantId === tenantId)).toBe(true);
     expect(calls.every(call => !("actorId" in call) && !("p_actor_id" in call))).toBe(true);
   });
 
