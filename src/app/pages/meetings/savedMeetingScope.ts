@@ -1,10 +1,12 @@
 import { entityWorkspace } from "../../hooks/entityRecordScope";
+import type { LiveWorkspaceSelection } from "../../utils/liveMeetingLink";
 
 /** Fail closed on ambiguous route aliases. Existing route uses the saved
  * business meeting ID; record aliases must not shadow a different meeting. */
-export function uniqueLiveWorkspaceMeeting<T extends {id: string; meeting_id: string}>(rows: readonly T[], routeId: string | undefined): T | undefined {
-  if (!routeId) return undefined;
-  const matches = rows.filter(row => row.id === routeId || row.meeting_id === routeId);
+export function uniqueLiveWorkspaceMeeting<T extends {id: string; meeting_id: string}>(rows: readonly T[], routeId: string | undefined, selection: LiveWorkspaceSelection = {kind:"implicit"}): T | undefined {
+  if (!routeId || selection.kind==="invalid") return undefined;
+  const matches = rows.filter(row => (row.id === routeId || row.meeting_id === routeId) &&
+    (selection.kind!=="explicit" || entityWorkspace(row)===selection.tenantId));
   return matches.length === 1 && matches[0].meeting_id === routeId && entityWorkspace(matches[0]) !== undefined ? matches[0] : undefined;
 }
 

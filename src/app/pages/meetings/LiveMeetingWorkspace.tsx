@@ -1,3 +1,4 @@
+import type { LiveWorkspaceSelection } from "../../utils/liveMeetingLink";
 import React from "react";
 import { useRegularMeetingVoting } from "./useRegularMeetingVoting";
 import { ScopedVotingPanel } from "./ScopedVotingPanel";
@@ -441,6 +442,7 @@ export type LiveMeetingEntryAction =
 
 interface LiveMeetingWorkspaceProps {
   meetingId: string;
+  workspaceSelection?: LiveWorkspaceSelection;
   entryAction?: LiveMeetingEntryAction;
   onClose: () => void;
   openedFrom?: string;
@@ -451,7 +453,7 @@ interface LiveMeetingWorkspaceProps {
 export function LiveMeetingWorkspace(props: LiveMeetingWorkspaceProps) {
   const { items: meetings, refresh: refreshMeetings, loading, error } = useMeetingRegistry();
   const actor = useCurrentUser();
-  const meeting = uniqueLiveWorkspaceMeeting(meetings, props.meetingId);
+  const meeting = uniqueLiveWorkspaceMeeting(meetings, props.meetingId, props.workspaceSelection);
   const meetingWorkspace = entityWorkspace(meeting);
   const cacheKey = liveWorkspaceSessionKey(meetingWorkspace, actor.id, props.meetingId);
   if (!meeting || !cacheKey) {

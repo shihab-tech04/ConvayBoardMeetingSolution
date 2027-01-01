@@ -2,6 +2,7 @@ import React from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router";
 import { FullScreenWorkspaceShell } from "../../components/shared/FullScreenWorkspaceShell";
 import { LiveMeetingWorkspace } from "./LiveMeetingWorkspace";
+import { parseLiveWorkspaceSelection } from "../../utils/liveMeetingLink";
 
 type EntryAction = "start_meeting" | "join_meeting" | "resume_meeting";
 
@@ -21,6 +22,8 @@ export function LiveMeetingPage() {
     : raw === "resume_meeting" ? "resume_meeting"
     : "join_meeting";
 
+  const workspaceSelection = parseLiveWorkspaceSelection(searchParams);
+  const workspaceKey = JSON.stringify([meetingId ?? "", workspaceSelection]);
   const handleClose = () => navigate(-1);
 
   return (
@@ -31,8 +34,9 @@ export function LiveMeetingPage() {
       confirmOnClose="Leave the live meeting session?"
     >
       <LiveMeetingWorkspace
-        key={meetingId ?? ""}
+        key={workspaceKey}
         meetingId={meetingId ?? ""}
+        workspaceSelection={workspaceSelection}
         entryAction={entryAction}
         onClose={handleClose}
       />

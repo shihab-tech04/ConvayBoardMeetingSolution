@@ -1,3 +1,5 @@
+import { selectedLiveMeetingRoute, type LiveMeetingEntryRoute } from "../../utils/liveMeetingLink";
+import { bindEntityWorkspace, entityWorkspace } from "../../hooks/entityRecordScope";
 import React from "react";
 import { useState, useCallback } from "react";
 import { useNavigate } from "react-router";
@@ -20,12 +22,17 @@ export function ReturnViewApprovalPage() {
 
   const handleCustomAction = useCallback((actionId: string, row: TableRow) => {
     const mid = (row.meeting_id ?? row.id) as string;
+    const openLive = (entry: LiveMeetingEntryRoute) => {
+      const path=selectedLiveMeetingRoute(row,registry.items,entry);
+      if (!path) { toast.error("Meeting workspace could not be verified. Refresh and try again."); return; }
+      navigate(path);
+    };
     if (actionId === "start" || actionId === "start_meeting") {
-      navigate(`/meetings/${mid}/live?entry=start_meeting`);
+      openLive("start_meeting");
       return;
     }
     if (actionId === "join" || actionId === "join_live" || actionId === "join_meeting" || actionId === "rejoin") {
-      navigate(`/meetings/${mid}/live?entry=join_meeting`);
+      openLive("join_meeting");
       return;
     }
     if (
@@ -34,7 +41,7 @@ export function ReturnViewApprovalPage() {
       actionId === "resume_break" ||
       actionId === "resume_adjourned"
     ) {
-      navigate(`/meetings/${mid}/live?entry=resume_meeting`);
+      openLive("resume_meeting");
       return;
     }
     if (actionId === "view_record") {
@@ -43,7 +50,7 @@ export function ReturnViewApprovalPage() {
     }
     setCtxMeeting(row);
     setCtxAction(actionId);
-  }, [navigate]);
+  }, [navigate, registry.items]);
 
   const handleCtxClose = useCallback(() => {
     setCtxMeeting(null);
@@ -65,14 +72,14 @@ export function ReturnViewApprovalPage() {
     return saved;
   }, [registry]);
 
-  const rows: TableRow[] = registry.items.map(m => ({
+  const rows: TableRow[] = registry.items.map(m => bindEntityWorkspace({
     ...m,
     id: m.id,
     meeting_id:      m.meeting_id ?? m.id,
     submitted_by:    m.organizer,
     readiness:       m.quorum_forecast ?? "—",
     quorum_forecast: m.quorum_forecast ?? "—",
-  }));
+  }, entityWorkspace(m)));
 
   const kpis: KpiDef[] = [
     { label: "Upcoming Meetings",  value: String(rows.filter(r => r.approval_status === "Draft" || r.approval_status === "Scheduled").length), tone: "primary" },

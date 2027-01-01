@@ -26,6 +26,8 @@ function renderRoutes() {
     <MemoryRouter initialEntries={["/meetings/board-a/live?entry=join_meeting"]}>
       <Link to="/meetings/board-b/live?entry=join_meeting">Switch to meeting B</Link>
       <Link to="/meetings/board-a/live?entry=resume_meeting">Resume meeting A</Link>
+      <Link to="/meetings/board-a/live?entry=join_meeting&workspace=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa">Switch to company A</Link>
+      <Link to="/meetings/board-a/live?entry=join_meeting&workspace=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb">Switch to company B</Link>
       <Routes>
         <Route path="/meetings/:meetingId/live" element={<LiveMeetingPage />} />
       </Routes>
@@ -34,6 +36,15 @@ function renderRoutes() {
 }
 
 describe("LM-01/03 regular-meeting route isolation", () => {
+  it("remounts on same meeting ID with a different explicit SQL workspace", () => {
+    renderRoutes();
+    fireEvent.click(screen.getByRole("link",{name:"Switch to company A"}));
+    fireEvent.change(screen.getByRole("textbox",{name:"Unsaved meeting note"}),{target:{value:"Company A only"}});
+    fireEvent.click(screen.getByRole("link",{name:"Switch to company B"}));
+    expect(screen.getByTestId("meeting-id").textContent).toBe("board-a");
+    expect((screen.getByRole("textbox",{name:"Unsaved meeting note"}) as HTMLInputElement).value).toBe("");
+  });
+
   it("remounts the workspace when the meeting identity changes", () => {
     renderRoutes();
     fireEvent.change(screen.getByRole("textbox", { name: "Unsaved meeting note" }), { target: { value: "A-only draft" } });

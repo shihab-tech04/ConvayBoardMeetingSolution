@@ -108,7 +108,7 @@ describe("TEN-03 exact saved meeting workspace locator", () => {
     const edge=readFileSync("supabase/functions/convay-livekit/index.ts","utf8");
     expect(edge.indexOf("assertExpectedLiveSession(expectedSessionId, session.id)")).toBeLessThan(edge.indexOf("new AccessToken("));
     const ws=readFileSync("src/app/pages/meetings/LiveMeetingWorkspace.tsx","utf8");
-    expect(ws).toContain("uniqueLiveWorkspaceMeeting(meetings, props.meetingId)");
+    expect(ws).toContain("uniqueLiveWorkspaceMeeting(meetings, props.meetingId, props.workspaceSelection)");
     expect(ws).toContain("key={cacheKey}");
     expect(ws).toContain("localStorage.getItem(cacheKey)");
     expect(ws).toContain("expectedTenantId={meetingWorkspace} expectedSessionId={onlineSessionId}");
