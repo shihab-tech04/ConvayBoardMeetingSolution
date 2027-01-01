@@ -31,6 +31,53 @@ alter table convay_private.caption_capture_consents enable row level security;
 alter table convay_private.caption_final_segments enable row level security;
 revoke all on convay_private.caption_capture_jobs,convay_private.caption_capture_consents,convay_private.caption_final_segments from public,anon,authenticated,service_role;
 
+-- An invited, authenticated participant may opt in to the exact configured
+-- policy for their own capture, not be consented by the host or worker.
+-- No caller-supplied actor, tenant, expiry, or recipient identity is trusted.
+-- A former invitee may withdraw their own previously recorded consent even
+-- after access disappears. This is deliberately independent of job enablement.
+create function public.convay_set_caption_consent(p_capture_id uuid,p_policy_revision text,p_consent boolean,p_can_receive boolean)
+returns jsonb language plpgsql security definer set search_path='' as $consent$
+declare j convay_private.caption_capture_jobs%rowtype; actor uuid:=auth.uid();
+  scope record; previous_consent convay_private.caption_capture_consents%rowtype; at_time timestamptz;
+  until_time timestamptz;
+begin
+  if actor is null or p_capture_id is null or p_consent is null or p_can_receive is null
+    or (not p_consent and p_can_receive) then raise exception 'Invalid consent decision' using errcode='22023';end if;
+  -- Shared job-first lock order serializes consent changes with worker leases.
+  select * into j from convay_private.caption_capture_jobs where capture_id=p_capture_id for update;
+  if not found then raise exception 'Caption consent unavailable' using errcode='42501';end if;
+  select * into previous_consent from convay_private.caption_capture_consents where capture_id=j.capture_id and participant_id=actor for update;
+  if not p_consent and found then
+    update convay_private.caption_capture_consents set revoked_at=coalesce(revoked_at,clock_timestamp()),can_receive=false
+      where capture_id=j.capture_id and participant_id=actor;
+    return jsonb_build_object('captureId',j.capture_id,'consented',false,'canReceive',false);
+  end if;
+  at_time:=clock_timestamp();until_time:=least(j.expires_at,j.provider_entitlement_until,j.retention_until);
+  if at_time>=until_time or p_policy_revision is distinct from j.consent_policy_revision
+    or not exists(select 1 from public.user_profiles p where p.user_id=actor and p.account_status='active')
+    or not coalesce(convay_private.has_permission('mtg_join'),false)
+    or (j.tenant_id is null and not coalesce(convay_private.legacy_unscoped_authorized(),false))
+    or (j.tenant_id is not null and not coalesce(convay_private.tenant_member_active(j.tenant_id),false))
+    then raise exception 'Caption consent unavailable' using errcode='42501';end if;
+  select * into strict scope from convay_private.resolve_live_attendance_scope(j.tenant_id,j.meeting_id,j.session_id);
+  if scope.canonical_meeting_id is distinct from j.meeting_id or scope.active_session_id is distinct from j.session_id
+    or not exists(select 1 from public.convay_entity_records l where l.entity_key='bms.meetingParticipantLinks'
+      and l.tenant_id is not distinct from j.tenant_id and l.payload->>'meeting_id'=j.meeting_id and l.payload->>'user_id'=actor::text)
+    then raise exception 'Caption consent unavailable' using errcode='42501';end if;
+  at_time:=clock_timestamp();
+  if at_time>=until_time then raise exception 'Caption consent expired' using errcode='42501';end if;
+  if p_consent then
+    insert into convay_private.caption_capture_consents(capture_id,participant_id,policy_revision,consented_at,consent_until,revoked_at,can_receive)
+    values(j.capture_id,actor,j.consent_policy_revision,at_time,until_time,null,p_can_receive)
+    on conflict(capture_id,participant_id) do update set policy_revision=excluded.policy_revision,consented_at=excluded.consented_at,
+      consent_until=excluded.consent_until,revoked_at=null,can_receive=excluded.can_receive;
+  end if;
+  return jsonb_build_object('captureId',j.capture_id,'consented',p_consent,'canReceive',p_consent and p_can_receive);
+end $consent$;
+revoke all on function public.convay_set_caption_consent(uuid,text,boolean,boolean) from public,anon,authenticated,service_role;
+grant execute on function public.convay_set_caption_consent(uuid,text,boolean,boolean) to authenticated;
+
 -- Only the server-owned worker ingress with real provider proof can use this
 -- RPC. Service role remains a trusted principal; do not grant it direct tables.
 -- Jobs/consent facts must originate in the separately authorized signed
