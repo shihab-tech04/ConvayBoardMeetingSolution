@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { RoomServiceClient } from "npm:livekit-server-sdk@2.19.2";
 import { checkOnlineAdmission, type OnlineMeeting, type OnlineLink, type OnlineSession } from "./admission.ts";
 import { attendanceScope, verifyScopedReceipt } from "./scopedReceipt.ts";
-import { checkLiveKitTenantScope, resolveLiveKitRoomIdentity, opaqueId, meetingLookupParams, uniqueSavedMeeting, checkAttendancePersistenceScope, type SavedMeetingRow, type SqlEntity } from "../convay-livekit/tenantScope.ts";
+import { checkLiveKitTenantScope, resolveLiveKitRoomIdentity, opaqueId, meetingLookupParams, uniqueSavedMeeting, relatedMeetingTenantFilter, checkAttendancePersistenceScope, type SavedMeetingRow, type SqlEntity } from "../convay-livekit/tenantScope.ts";
 
 /**
  * Authenticated regular-meeting attendance gateway.
@@ -39,17 +39,17 @@ async function authorizedFetch<T>(path: string, jwt: string, init?: RequestInit)
   if (!res.ok) throw new Error("Authorized account or registry read rejected (" + res.status + ").");
   return await res.json() as T;
 }
-async function entityRows<T>(entity: string, meetingId: string, jwt: string): Promise<SqlEntity<T>[]> {
+async function entityRows<T>(entity: string, meetingId: string, meeting: SqlEntity<OnlineMeeting>, jwt: string): Promise<SqlEntity<T>[]> {
   const params = new URLSearchParams({
-    select: "tenant_id,payload", entity_key: "eq." + entity,
+    select: "tenant_id,payload", tenant_id: relatedMeetingTenantFilter(meeting), entity_key: "eq." + entity,
     "payload->>meeting_id": "eq." + meetingId, limit: "1000",
   });
   return await authorizedFetch<SqlEntity<T>[]>(
     "/rest/v1/convay_entity_records?" + params.toString(), jwt);
 }
-async function savedMeeting(meetingId: string, jwt: string): Promise<SavedMeetingRow | null> {
+async function savedMeeting(meetingId: string, jwt: string, expectedTenantId?: unknown): Promise<SavedMeetingRow | null> {
   const lookup = async (id: string) => uniqueSavedMeeting(await authorizedFetch<SavedMeetingRow[]>(
-    "/rest/v1/convay_entity_records?" + meetingLookupParams(id).toString(), jwt), id);
+    "/rest/v1/convay_entity_records?" + meetingLookupParams(id, expectedTenantId).toString(), jwt), id, expectedTenantId);
   const row = await lookup(meetingId);
   if (!row) return null;
   const canonical = row.payload.meeting_id ?? row.payload.id!;
@@ -141,13 +141,13 @@ Deno.serve(async req => {
     if (!access.is_super_admin && !permissions.includes("mtg_view")) {
       return reply(req, 403, { error: "You cannot view this meeting." });
     }
-    const meetingRow = await savedMeeting(meetingId, jwt);
+    const meetingRow = await savedMeeting(meetingId, jwt, expectedTenantId);
     if (!meetingRow) return reply(req, 404, { error: "Saved meeting unavailable." });
     const meeting = meetingRow.payload;
     const canonicalMeetingId = meeting.meeting_id ?? meeting.id ?? meetingId;
     const [linkRows, sessions] = await Promise.all([
-      entityRows<OnlineLink>("bms.meetingParticipantLinks", canonicalMeetingId, jwt),
-      entityRows<OnlineSession>("bms.liveSessions", canonicalMeetingId, jwt),
+      entityRows<OnlineLink>("bms.meetingParticipantLinks", canonicalMeetingId, meetingRow, jwt),
+      entityRows<OnlineSession>("bms.liveSessions", canonicalMeetingId, meetingRow, jwt),
     ]);
     const scope = checkLiveKitTenantScope(meetingRow, [...linkRows, ...sessions]);
     if (!scope.allowed) return reply(req, scope.status, { error: scope.error });

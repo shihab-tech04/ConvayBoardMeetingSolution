@@ -1,4 +1,5 @@
 import { convayAuth } from "../../services/supabase/convayAuth";
+import { verifyLiveScopeReceipt } from "./savedMeetingScope";
 import {
   submitAndVerifyRegularAttendance,
   type RegularAttendanceIntent,
@@ -68,10 +69,8 @@ export async function readLiveAttendance(
 ): Promise<LiveAttendanceSnapshot> {
   const result = await gateway({
     action: "readback", meetingId, participantId,
-    ...(expectedSessionId ? {
-      expectedSessionId,
-      ...(expectedTenantId !== undefined ? { expectedTenantId } : {}),
-    } : {}),
+    ...(expectedSessionId ? { expectedSessionId } : {}),
+    ...(expectedTenantId !== undefined ? { expectedTenantId } : {}),
   });
   const snapshot = validateReadback(result);
   if (snapshot.meetingId !== meetingId || snapshot.participantId !== participantId) {
@@ -79,11 +78,7 @@ export async function readLiveAttendance(
   }
   // Legacy gateways omit scope fields. If a scoped gateway returns them, do
   // not accept a response for a different session or tenant as this one.
-  if ((expectedSessionId && snapshot.sessionId !== undefined && snapshot.sessionId !== expectedSessionId)
-      || (expectedTenantId !== undefined && snapshot.tenantId !== undefined
-          && snapshot.tenantId !== expectedTenantId)) {
-    throw new Error("Attendance readback belongs to another session or tenant.");
-  }
+  verifyLiveScopeReceipt(snapshot, expectedTenantId, expectedSessionId);
   return snapshot;
 }
 
@@ -94,6 +89,7 @@ export async function commitLiveAttendance(
   attendanceMode: "Online" | "In-Person",
   isCurrentScope: () => boolean = () => true,
   expectedSessionId?: string,
+  expectedTenantId?: string | null,
 ): Promise<LiveAttendanceSnapshot> {
   // This prevents obsolete queued client work, not a substitute for server authorization.
   const assertCurrentScope = () => {
@@ -102,7 +98,8 @@ export async function commitLiveAttendance(
   assertCurrentScope();
   // Never assume a local cached revision. The read is scoped by the real actor
   // server-side, so an old tab cannot overwrite a newer participant record.
-  const initial = await readLiveAttendance(meetingId, participantId, expectedSessionId);
+  const initial = await readLiveAttendance(meetingId, participantId, expectedSessionId, expectedTenantId);
+  const commandTenant = expectedTenantId !== undefined ? expectedTenantId : initial.tenantId;
   assertCurrentScope();
   const intent: RegularAttendanceIntent = {
     meetingId, participantId, nextStatus,
@@ -122,12 +119,14 @@ export async function commitLiveAttendance(
         attendanceMode,
         ...(expectedSessionId ? {
           expectedSessionId,
-          expectedTenantId: initial.tenantId ?? null,
+          expectedTenantId: commandTenant ?? null,
         } : {}),
       });
       // Scoped gateways may return scope on the command acknowledgement.
       // Reject contradictory proof before starting the independent readback;
       // legacy gateways omit both fields and remain supported.
+      try { verifyLiveScopeReceipt(acknowledgement, commandTenant, expectedSessionId); }
+      catch { throw new Error("Attendance acknowledgement belongs to another session or tenant."); }
       if (isRecord(acknowledgement)) {
         const session = acknowledgement.sessionId;
         const tenant = acknowledgement.tenantId;
@@ -135,7 +134,7 @@ export async function commitLiveAttendance(
               || (expectedSessionId !== undefined && session !== expectedSessionId)))
             || (tenant !== undefined && tenant !== null && typeof tenant !== "string")
             || (expectedSessionId !== undefined && tenant !== undefined
-                && tenant !== (initial.tenantId ?? null))) {
+                && tenant !== (commandTenant ?? null))) {
           throw new Error("Attendance acknowledgement belongs to another session or tenant.");
         }
       }
@@ -147,7 +146,7 @@ export async function commitLiveAttendance(
         id,
         participant,
         expectedSessionId,
-        expectedSessionId ? initial.tenantId ?? null : undefined,
+        expectedSessionId ? commandTenant ?? null : expectedTenantId,
       );
     },
   });

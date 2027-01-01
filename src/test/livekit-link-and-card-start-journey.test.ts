@@ -82,7 +82,8 @@ describe("LM/HM: every meeting card uses real LiveKit, not fake deterministic ro
     expect(create).not.toContain("app.convay.com");
     expect(dashboard).toContain("getStartAction={getStartNowAction}");
     expect(dashboard).toContain("<StartMeetingCardButton action={startAction}");
-    expect(dashboard).toContain("liveMeetingUrl(mid)");
+    expect(dashboard).toContain("savedLiveMeetingUrl(m)");
+    expect(dashboard).toContain("workspaceSelection:savedLiveWorkspaceSelection(meeting)");
     expect(dashboard).not.toContain("href={str(m.virtual_link)}");
     expect(review).toContain("LiveKit Join Link");
   });

@@ -38,7 +38,7 @@ import { compareMeetingStart, meetingCountdown } from "./meetingScheduleTime";
 import { selectAvailableDirectMeetingAction, mayAutoAdvanceMeetings } from "./meetingDirectActions";
 import { meetingRecordPath, resolveDashboardMeetingDestination } from "./dashboardContextActions";
 import { resolveMeetingStartCardState, type MeetingStartCardState } from "./liveMeetingCardActions";
-import { liveMeetingUrl } from "../../utils/liveMeetingLink";
+import { savedLiveMeetingUrl, savedLiveWorkspaceSelection, type LiveWorkspaceSelection } from "../../utils/liveMeetingLink";
 import { actionItemDetailsPath } from "./actionItemDetailsPath";
 import {
   isPersonalMeetingTask, isPersonalAgendaTask, isPersonalRsvpTask,
@@ -296,15 +296,15 @@ function MeetingDetailModal({ meeting, onClose, navigate, startAction }: Meeting
               {str(m.organizer)   && <DetailField label="Organizer"   value={str(m.organizer)} />}
             </DetailSection>
 
-            {["Virtual", "Hybrid"].includes(str(m.mode)) && mid && liveMeetingUrl(mid) && (
+            {["Virtual", "Hybrid"].includes(str(m.mode)) && mid && savedLiveMeetingUrl(m) && (
               <div style={{ marginBottom: 28, padding: "14px 18px", background: "var(--color-primary-alpha-8)", borderRadius: "var(--radius-lg)", display: "flex", alignItems: "center", gap: 12 }}>
                 <Link2 size={16} style={{ color: "var(--color-primary)", flexShrink: 0 }} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <p style={{ fontSize: "var(--text-caption-size)", fontWeight: 600, color: "var(--color-text-secondary)", marginBottom: "0.125rem" }}>
                     LiveKit Meeting Link
                   </p>
-                  <a href={liveMeetingUrl(mid) ?? "#"} style={{ fontSize: 13, color: "var(--color-primary)", textDecoration: "none", wordBreak: "break-all" }}>
-                    {liveMeetingUrl(mid)}
+                  <a href={savedLiveMeetingUrl(m) ?? "#"} style={{ fontSize: 13, color: "var(--color-primary)", textDecoration: "none", wordBreak: "break-all" }}>
+                    {savedLiveMeetingUrl(m)}
                   </a>
                   <p style={{ marginTop: 6, fontSize: 12, color: "var(--color-text-secondary)" }}>
                     Uses the actual saved meeting ID. Sign-in, meeting publication and participant permissions are required.
@@ -772,7 +772,7 @@ export function DashboardPage() {
   const sessionUser = useCurrentUser();
   const { users } = useUserRegistry();
   const [selectedMeeting, setSelectedMeeting] = useState<Meeting | null>(null);
-  const [liveMeeting, setLiveMeeting] = useState<{ meetingId: string; entryAction: LiveMeetingEntryAction } | null>(null);
+  const [liveMeeting, setLiveMeeting] = useState<{ meetingId: string; workspaceSelection: LiveWorkspaceSelection; entryAction: LiveMeetingEntryAction } | null>(null);
 
   const currentUser = useMemo(() => {
     if (!userId) return null;
@@ -885,7 +885,7 @@ export function DashboardPage() {
       action.id, String(meeting.meeting_id ?? meeting.id ?? ""),
     );
     if (destination.kind === "live") {
-      setLiveMeeting({ meetingId: String(meeting.meeting_id ?? meeting.id ?? ""), entryAction: destination.entryAction });
+      setLiveMeeting({ meetingId: String(meeting.meeting_id ?? meeting.id ?? ""), workspaceSelection:savedLiveWorkspaceSelection(meeting), entryAction: destination.entryAction });
     } else if (destination.kind === "route") {
       navigate(destination.path);
     } else {
@@ -903,7 +903,7 @@ export function DashboardPage() {
         const meetingId = String(meeting.meeting_id ?? meeting.id ?? "").trim();
         if (!meetingId) return;
         setSelectedMeeting(null);
-        setLiveMeeting({ meetingId, entryAction: state.entryAction });
+        setLiveMeeting({ meetingId, workspaceSelection:savedLiveWorkspaceSelection(meeting), entryAction: state.entryAction });
       },
     };
   }, [resolveMtgActions, startAccess.loaded, startAccess.is_super_admin]);
@@ -1292,6 +1292,7 @@ export function DashboardPage() {
         >
           <LiveMeetingWorkspace
             meetingId={liveMeeting.meetingId}
+            workspaceSelection={liveMeeting.workspaceSelection}
             entryAction={liveMeeting.entryAction}
             onClose={() => setLiveMeeting(null)}
           />

@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { AccessToken, RoomServiceClient } from "npm:livekit-server-sdk@2.19.2";
 import { checkOnlineAdmission, checkOnlineRoomCapacity, type OnlineMeeting, type OnlineLink, type OnlineSession } from "./admission.ts";
 import { canPublishOnlineMeeting } from "./publisherGrant.ts";
-import { checkLiveKitTenantScope, resolveLiveKitRoomIdentity, opaqueId, meetingLookupParams, uniqueSavedMeeting, checkAttendancePersistenceScope, type SavedMeetingRow, type SqlEntity } from "./tenantScope.ts";
+import { checkLiveKitTenantScope, resolveLiveKitRoomIdentity, opaqueId, meetingLookupParams, uniqueSavedMeeting, relatedMeetingTenantFilter, assertExpectedLiveSession, checkAttendancePersistenceScope, type SavedMeetingRow, type SqlEntity } from "./tenantScope.ts";
 
 /**
  * Server-side LiveKit admission. The browser never holds an API secret.
@@ -37,9 +37,9 @@ async function jsonRequest<T>(path: string, jwt: string, init?: RequestInit): Pr
   if (!res.ok) throw new Error("Convay account or registry verification failed (" + res.status + ").");
   return await res.json() as T;
 }
-async function entityRows<T>(entity: string, meetingId: string, jwt: string): Promise<SqlEntity<T>[]> {
+async function entityRows<T>(entity: string, meetingId: string, meeting: SqlEntity<OnlineMeeting>, jwt: string): Promise<SqlEntity<T>[]> {
   const query = new URLSearchParams({
-    select: "tenant_id,payload",
+    select: "tenant_id,payload", tenant_id: relatedMeetingTenantFilter(meeting),
     entity_key: "eq." + entity,
     "payload->>meeting_id": "eq." + meetingId,
     limit: "1000",
@@ -48,9 +48,9 @@ async function entityRows<T>(entity: string, meetingId: string, jwt: string): Pr
     "/rest/v1/convay_entity_records?" + query.toString(), jwt
   );
 }
-async function savedMeeting(meetingId: string, jwt: string): Promise<SavedMeetingRow | null> {
+async function savedMeeting(meetingId: string, jwt: string, expectedTenantId?: unknown): Promise<SavedMeetingRow | null> {
   const lookup = async (id: string) => uniqueSavedMeeting(await jsonRequest<SavedMeetingRow[]>(
-    "/rest/v1/convay_entity_records?" + meetingLookupParams(id).toString(), jwt), id);
+    "/rest/v1/convay_entity_records?" + meetingLookupParams(id, expectedTenantId).toString(), jwt), id, expectedTenantId);
   const row = await lookup(meetingId);
   if (!row) return null;
   const canonical = row.payload.meeting_id ?? row.payload.id!;
@@ -70,10 +70,12 @@ Deno.serve(async req => {
     return response(req, 401, { error: "A valid Convay sign-in is required." });
   }
   const jwt = bearer.slice("Bearer ".length).trim();
-  let body: { meetingId?: unknown };
+  let body: { meetingId?: unknown; expectedTenantId?: unknown; expectedSessionId?: unknown };
   try { body = await req.json(); }
   catch { return response(req, 400, { error: "Invalid request." }); }
   const meetingId = body?.meetingId;
+  const expectedTenantId = body?.expectedTenantId;
+  const expectedSessionId = body?.expectedSessionId;
   if (typeof meetingId !== "string" || !/^[A-Za-z0-9_-]{1,180}$/.test(meetingId)) {
     return response(req, 400, { error: "A valid saved meeting identity is required." });
   }
@@ -93,12 +95,12 @@ Deno.serve(async req => {
       "/functions/v1/convay-access", jwt,
       { method: "POST", body: JSON.stringify({ action: "snapshot" }) }
     );
-    const meeting = await savedMeeting(meetingId, jwt);
+    const meeting = await savedMeeting(meetingId, jwt, expectedTenantId);
     if (!meeting) return response(req, 404, { error: "The saved meeting was not found." });
     const canonicalMeetingId = meeting.payload.meeting_id ?? meeting.payload.id ?? meetingId;
     const [links, sessions] = await Promise.all([
-      entityRows<OnlineLink>("bms.meetingParticipantLinks", canonicalMeetingId, jwt),
-      entityRows<OnlineSession>("bms.liveSessions", canonicalMeetingId, jwt),
+      entityRows<OnlineLink>("bms.meetingParticipantLinks", canonicalMeetingId, meeting, jwt),
+      entityRows<OnlineSession>("bms.liveSessions", canonicalMeetingId, meeting, jwt),
     ]);
     // SQL RLS first authorizes each row. Compare their authoritative tenant
     // columns as a second boundary before granting any provider token.
@@ -109,6 +111,7 @@ Deno.serve(async req => {
     const activeSessions = sessions.filter(item => item.payload?.session_status === "active" || item.payload?.session_status === "paused");
     if (activeSessions.length !== 1) return response(req, 409, { error: "Meeting session state is inconsistent." });
     const session = activeSessions[0].payload;
+    assertExpectedLiveSession(expectedSessionId, session.id);
     const admission = {
       meeting: meeting.payload, session, links: links.map(row => row.payload), userId: user.id,
       isSuperAdmin: snapshot.is_super_admin === true,
@@ -172,7 +175,7 @@ Deno.serve(async req => {
       canPublishData: false, roomAdmin: false, roomCreate: false, roomList: false,
     });
     const participantToken = await token.toJwt();
-    return response(req, 200, { serverUrl: url, participantToken, room, expiresIn: 300 });
+    return response(req, 200, { serverUrl: url, participantToken, room, expiresIn: 300, tenantId: meeting.tenant_id, sessionId: session.id });
   } catch (error) {
     // Never expose SQL details, JWTs or LiveKit configuration in responses.
     console.error("convay-livekit admission rejected", error instanceof Error ? error.message : "unknown");

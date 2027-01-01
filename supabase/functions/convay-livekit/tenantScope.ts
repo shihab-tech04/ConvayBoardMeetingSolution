@@ -10,6 +10,22 @@ export type SqlEntity<T> = { tenant_id: string | null; payload: T };
 const canonicalUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type RelatedEntity = SqlEntity<OnlineLink> | SqlEntity<OnlineSession>;
 
+/** Narrow companion-record queries to the verified SQL meeting workspace.
+ * This is a locator, never a replacement for the authenticated RLS lookup
+ * or the independent post-read checkLiveKitTenantScope boundary. */
+export function relatedMeetingTenantFilter(meeting: SqlEntity<OnlineMeeting>): string {
+  if (!meeting || !Object.prototype.hasOwnProperty.call(meeting, "tenant_id")) {
+    throw new Error("Meeting tenant authorization is unavailable.");
+  }
+  const tenant = meeting.tenant_id;
+  if (tenant === null) return "is.null";
+  if (typeof tenant !== "string" || !canonicalUuid.test(tenant)) {
+    throw new Error("Meeting tenant authorization is unavailable.");
+  }
+  return "eq." + tenant;
+}
+
+
 export function checkLiveKitTenantScope(
   meeting: SqlEntity<OnlineMeeting>,
   related: readonly RelatedEntity[],
@@ -69,18 +85,32 @@ export async function opaqueId(kind: string, value: string): Promise<string> {
 /** A single authenticated registry lookup must cover both SQL and business IDs.
  * Never choose a direct record over a different row with the same business ID. */
 export type SavedMeetingRow = SqlEntity<OnlineMeeting> & { record_id: string };
-export function meetingLookupParams(meetingId: string): URLSearchParams {
+/** Optional browser locator is never authorization: RLS and the SQL row are
+ * authoritative. Undefined preserves the original fail-closed alias lookup;
+ * explicit null is the legacy namespace, not "all workspaces". */
+export function meetingLookupParams(meetingId: string, expectedTenant?: unknown): URLSearchParams {
   if (!/^[A-Za-z0-9_-]{1,180}$/.test(meetingId)) throw new Error("Invalid meeting identity");
-  return new URLSearchParams({
+  const params = new URLSearchParams({
     select: "record_id,tenant_id,payload", entity_key: "eq.bms.meetings",
     or: "(record_id.eq." + meetingId + ",payload->>meeting_id.eq." + meetingId + ",payload->>id.eq." + meetingId + ")",
     limit: "2",
   });
+  if (expectedTenant !== undefined) {
+    if (expectedTenant !== null && (typeof expectedTenant !== "string" || !canonicalUuid.test(expectedTenant))) {
+      throw new Error("Invalid meeting workspace locator");
+    }
+    params.set("tenant_id", expectedTenant === null ? "is.null" : "eq." + expectedTenant);
+  }
+  return params;
 }
-export function uniqueSavedMeeting(rows: SavedMeetingRow[], requestedId: string): SavedMeetingRow | null {
-  if (rows.length > 1) throw new Error("Ambiguous meeting identity");
+export function uniqueSavedMeeting(rows: SavedMeetingRow[], requestedId: string, expectedTenant?: unknown): SavedMeetingRow | null {
+  if (!Array.isArray(rows) || rows.length > 1) throw new Error("Ambiguous meeting identity");
   const meeting = rows[0];
   if (!meeting) return null;
+  relatedMeetingTenantFilter(meeting);
+  if (expectedTenant !== undefined && meeting.tenant_id !== expectedTenant) {
+    throw new Error("Meeting workspace does not match the requested locator");
+  }
   const canonicalId = meeting.payload?.meeting_id ?? meeting.payload?.id;
   if (!meeting.record_id || !canonicalId || !/^[A-Za-z0-9_-]{1,180}$/.test(canonicalId)
       || ![meeting.record_id, meeting.payload.meeting_id, meeting.payload.id].includes(requestedId)) {
@@ -92,6 +122,13 @@ export function uniqueSavedMeeting(rows: SavedMeetingRow[], requestedId: string)
  * readback. The proof is obtained server-side after the authenticated registry
  * and actor checks; absence, stale identity, or a disabled gate denies access.
  * Null-tenant legacy traffic retains its existing path. */
+/** The expected session is a precondition, never proof that the actor may join. */
+export function assertExpectedLiveSession(expected: unknown, actual: unknown): void {
+  if (expected !== undefined && (typeof expected !== "string" || !/^[A-Za-z0-9_-]{1,180}$/.test(expected) || actual !== expected)) {
+    throw new Error("Live session changed. Reconnect before retrying.");
+  }
+}
+
 export function checkAttendancePersistenceScope(
   meeting: SqlEntity<OnlineMeeting>, company?: { meetingId: string; sessionId: string; participantId: string; receipt: unknown },
 ): AdmissionDecision {

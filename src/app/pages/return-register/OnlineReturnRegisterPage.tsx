@@ -88,7 +88,7 @@ import { AgendaDocumentStep } from "../../components/forms/AgendaDocumentStep";
 import { QuorumAndAccessPanel } from "../../components/forms/QuorumAndAccessPanel";
 import type { EntryFormValue } from "../../components/forms/EntryForm";
 import { buildInitialValuesFromRow } from "../../components/forms/formInitialValues";
-import { liveMeetingInvitation, liveMeetingUrl } from "../../utils/liveMeetingLink";
+import { liveMeetingInvitation, liveMeetingUrl, selectedLiveMeetingRoute, type LiveMeetingEntryRoute } from "../../utils/liveMeetingLink";
 import { DocumentComposerModal } from "../../components/documents/DocumentComposerModal";
 import { AgendaFormModal } from "../../components/agenda/AgendaFormModal";
 import { SConfirmModal } from "../../components/modals/SConfirmModal";
@@ -633,6 +633,11 @@ export function OnlineReturnRegisterPage() {
 
   const handleCustomAction = useCallback(async (actionId: string, row: TableRow) => {
     const mid = (row.meeting_id ?? row.id) as string;
+    const openLive = (entry: LiveMeetingEntryRoute) => {
+      const path=selectedLiveMeetingRoute(row,registry.items,entry);
+      if (!path) { toast.error("Meeting workspace could not be verified. Refresh and try again."); return; }
+      navigate(path);
+    };
 
     if (actionId === "schedule_meeting" || actionId === "publish_meeting") {
       const recordId = row.id ?? row.meeting_id;
@@ -646,20 +651,20 @@ export function OnlineReturnRegisterPage() {
 
     // ── Live-meeting navigation ───────────────────────────────────────────
     if (actionId === "start" || actionId === "start_meeting") {
-      navigate(`/meetings/${mid}/live?entry=start_meeting`);
+      openLive("start_meeting");
       return;
     }
     if (actionId === "join" || actionId === "join_live" || actionId === "join_meeting") {
-      navigate(`/meetings/${mid}/live?entry=join_meeting`);
+      openLive("join_meeting");
       return;
     }
     if (actionId === "rejoin") {
-      navigate(`/meetings/${mid}/live?entry=join_meeting`);
+      openLive("join_meeting");
       return;
     }
     if (actionId === "continue_meeting" || actionId === "resume_meeting" ||
         actionId === "resume_break" || actionId === "resume_adjourned") {
-      navigate(`/meetings/${mid}/live?entry=resume_meeting`);
+      openLive("resume_meeting");
       return;
     }
 
