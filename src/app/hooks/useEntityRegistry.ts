@@ -233,7 +233,8 @@ export function createEntityRegistry<T extends { id: string }>(
       const result = action === "create"
         ? await convayAuth.registry<T>(storageKey, action, full, revision)
         : await convayAuth.registry<T>(storageKey, action, full, revision, expectedTenant);
-      if (action !== "delete") bindEntityWorkspace(full, result.tenantId);
+      if (action === "update") bindEntityWorkspace(full, entityWorkspace(previous));
+      if (action === "create") bindEntityWorkspace(full, result.tenantId);
       // An already-sent network request can finish, but must never update the
       // following account's cached records or report an accepted UI mutation.
       if (!isCurrent()) return false;
