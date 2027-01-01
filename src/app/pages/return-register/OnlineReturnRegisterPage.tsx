@@ -6,7 +6,7 @@ import { GenPage } from "../../components/pages/GeneratedTablePage";
 import type { PageCfg, TableRow, StatusTabDef } from "../modulePageUtils";
 import { fc, BADGE } from "../modulePageUtils";
 import { ScopedMeetingStatusBadge } from "../../components/badges/ScopedMeetingStatusBadge";
-import { entityWorkspace } from "../../hooks/entityRecordScope";
+import { bindEntityWorkspace, entityWorkspace } from "../../hooks/entityRecordScope";
 import { buildMeetingRegisterFilters, meetingRegisterSourceState } from "./meetingRegisterReadiness";
 import { reconcileSavedDraftChildren } from "./meetingDraftRetainedChildren";
 import { loadScopedMeetingAgendaCatalog, mergeScopedMeetingAgendas } from "./meetingScopedAgendaCatalog";
@@ -686,7 +686,9 @@ export function OnlineReturnRegisterPage() {
           if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
           return response;
         };
-        const current = await readMeetingApprovalRecord(request, recordId);
+        const expectedTenant = entityWorkspace(row);
+        if (expectedTenant === undefined) throw new Error("Meeting workspace is unavailable. Refresh the meeting register.");
+        const current = await readMeetingApprovalRecord(request, recordId, expectedTenant);
         const currentApprovalStatus = String(current.payload.approval_status ?? "").trim();
         if (
           (currentApprovalStatus !== "Draft" && currentApprovalStatus !== "Revision Requested") ||
@@ -706,8 +708,9 @@ export function OnlineReturnRegisterPage() {
             submitted_at: new Date().toISOString(),
           },
           current.revision,
+          current.tenant_id,
         );
-        const persisted = await readMeetingApprovalRecord(request, recordId);
+        const persisted = await readMeetingApprovalRecord(request, recordId, expectedTenant);
         if (
           persisted.tenant_id !== current.tenant_id ||
           persisted.revision <= current.revision ||
@@ -1110,7 +1113,7 @@ export function OnlineReturnRegisterPage() {
     const bodyForLabel = govRegistry.items.find(b => b.id === committeeKey || b.body_id === committeeKey || b.body_name === committeeKey);
     const committeeLabel = bodyForLabel?.body_name ?? committeeKey;
 
-    return {
+    return bindEntityWorkspace({
       ...m,
       id:               m.id,
       meeting_id:       mid,
@@ -1146,7 +1149,7 @@ export function OnlineReturnRegisterPage() {
       board_pack_status:   boardPack ? `${boardPack.pack_title} (${boardPack.version} — ${boardPack.approval_status})` : "Not created",
       quorum_rule_summary: quorumRule ? `${quorumRule.rule_type ?? "Quorum"} — min ${quorumCalc.requiredCount} members${quorumCalc.requiredPercent > 0 ? `, ${quorumCalc.requiredPercent}%` : ""}` : quorumCalc.reasons.join("; "),
       activity_summary:    activitySummary,
-    };
+    }, entityWorkspace(m));
   });
 
   // ── KPIs ────────────────────────────────────────────────────────────────────

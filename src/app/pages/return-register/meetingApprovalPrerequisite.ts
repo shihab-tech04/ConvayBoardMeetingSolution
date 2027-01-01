@@ -1,3 +1,5 @@
+import { registryTenantFilter, type RegistryTenant } from "../../services/supabase/registryScope";
+
 function requiresSignoff(value: unknown): boolean {
   return (
     value === true ||
@@ -110,6 +112,7 @@ export type ApprovalRequest = (path: string, init?: RequestInit) => Promise<Resp
 export async function readMeetingApprovalRecord(
   request: ApprovalRequest,
   recordId: string,
+  expectedTenant?: RegistryTenant,
 ): Promise<ApprovalRecord> {
   const id = recordId.trim();
   if (!id) throw new Error("A meeting ID is required.");
@@ -119,6 +122,7 @@ export async function readMeetingApprovalRecord(
     record_id: "eq." + id,
     limit: "2",
   });
+  if (expectedTenant !== undefined) params.set("tenant_id", registryTenantFilter(expectedTenant));
   const response = await request("/rest/v1/convay_entity_records?" + params.toString());
   if (!response.ok) throw new Error("Unable to verify meeting approval state. Refresh and retry.");
   const rows: unknown = await response.json();
@@ -131,6 +135,7 @@ export async function readMeetingApprovalRecord(
     row.record_id !== id ||
     row.payload?.id !== id ||
     !(row.tenant_id === null || typeof row.tenant_id === "string") ||
+    (expectedTenant !== undefined && row.tenant_id !== expectedTenant) ||
     !Number.isSafeInteger(row.revision) ||
     row.revision < 1
   ) {

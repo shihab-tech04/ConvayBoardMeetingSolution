@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { convayAuth } from "../services/supabase/convayAuth";
 import { bindEntityWorkspace, entityWorkspace } from "./entityRecordScope";
+import { RegistryScopeError } from "../services/supabase/registryScope";
 
 export interface EntityRecord {
   id: string;
@@ -192,6 +193,9 @@ export function createEntityRegistry<T extends { id: string }>(
         signal(eventName);
       } catch (error) {
         if (!isCurrent()) return; // Do not show a prior account's error.
+        if (error instanceof RegistryScopeError) {
+          state.items = []; state.versions.clear(); state.decimalVersions.clear();
+        }
         state.error = error instanceof Error ? error.message : "Records could not be loaded";
         state.loaded = false;
         signal(eventName);
@@ -225,8 +229,11 @@ export function createEntityRegistry<T extends { id: string }>(
       }
       const full = action === "update" ? { ...previous!, ...patch, id: item.id } :
         action === "create" ? item as T : { id: item.id } as T;
-      const result = await convayAuth.registry<T>(storageKey, action, full, revision);
-      if (action === "update") bindEntityWorkspace(full, entityWorkspace(previous));
+      const expectedTenant = entityWorkspace(previous);
+      const result = action === "create"
+        ? await convayAuth.registry<T>(storageKey, action, full, revision)
+        : await convayAuth.registry<T>(storageKey, action, full, revision, expectedTenant);
+      if (action !== "delete") bindEntityWorkspace(full, result.tenantId);
       // An already-sent network request can finish, but must never update the
       // following account's cached records or report an accepted UI mutation.
       if (!isCurrent()) return false;
