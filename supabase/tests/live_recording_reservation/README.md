@@ -1,0 +1,9 @@
+# LM-04 durable reservation staging
+
+This is a private SQL dependency of the existing recording provider adapter, not a provider activation migration. None of the table or function privileges are available to `anon`, `authenticated`, or `service_role`. The eventual reviewed trusted gateway must verify the current signed actor, capture-specific permission, consent, entitlement and retention before calling the owner-only functions. No browser-facing RPC, capture dispatch, storage bucket, paid provider configuration or production mutation is introduced here.
+
+* `claim_live_recording_start` locks the existing authoritative meeting/session, verifies the current actor and scoped participant, derives the exact existing LiveKit room identity, and atomically issues one start permit. An exact replay returns `dispatchAllowed: false`, and a different reservation cannot enter a room with unresolved work. Network failure after issue is intentionally unresolved, never an automatic retry.
+* `bind_live_recording_provider` persists the one exact provider job identifier; acknowledgement alone remains `starting`.
+* `observe_live_recording_provider` reconciles the exact persisted job, never marks a public, empty or foreign object ready, and cannot regress a terminal job. A missing/stale provider observation returns `unknown`; the eventual gateway must surface this instead of claiming an active recording from cached state. No actual media is retained by the SQL dependency.
+
+The current adapter continues to be staged. This SQL must not be promoted to an active migration or exposed until the provider and governance prerequisites are approved, the actual gateway is implemented, and native PostgreSQL and authenticated multi-user provider integration pass. The isolated matrix uses synthetic actors and actual attendance scope SQL; it is not hosted or provider acceptance.
